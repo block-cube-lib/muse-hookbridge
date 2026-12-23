@@ -261,9 +261,11 @@ interface PendingRequest {
   status: number;
   body: Uint8Array[];
   bodyLen: number;
-  resolve: (r: [number, Uint8Array]) => void;
+  resolve: (r: [number, Uint8Array, boolean]) => void;
   reject: (e: Error) => void;
   settled: boolean;
+  /** Resolve on the response head instead of waiting for end-of-body. */
+  resolveOnHead: boolean;
 }
 
 export interface ChatResult {
@@ -422,15 +424,32 @@ export class LinkSession {
     return this.postChat(body);
   }
 
-  /** Existence check for a side chat, via POST /chat/subscribe. */
+  /**
+   * Existence check for a side chat, via POST /chat/subscribe.
+   *
+   * The subscribe endpoint is a long-lived NDJSON stream, so existence
+   * is decided from the response head alone — exactly as the reference
+   * implementation's open_side_chat() does via stream_http(). Waiting
+   * for end-of-body would wait for the stream to close, which a live
+   * subscription never does. The stream is reset once the head is read.
+   */
   async openSideChat(sessionId: string): Promise<{ sessionId: string; exists: boolean }> {
     const body = new TextEncoder().encode(JSON.stringify({ session_id: sessionId }));
     const result = await runStage("link.subscribe", () =>
-      this.requestRaw("POST", "/chat/subscribe", body, [
-        { key: "Content-Type", value: "application/json" },
-        { key: "Accept", value: "application/x-ndjson" },
-      ]),
+      this.requestRaw(
+        "POST",
+        "/chat/subscribe",
+        body,
+        this.httpHeaders([
+          { key: "Content-Type", value: "application/json" },
+          { key: "Accept", value: "application/x-ndjson" },
+        ]),
+        { resolveOnHead: true },
+      ),
     );
+    if (!result.ended && result.streamId !== null) {
+      await this.resetRequest(result.streamId);
+    }
     if (result.status >= 200 && result.status < 300) return { sessionId, exists: true };
     if (result.status === 404) return { sessionId, exists: false };
     throw new HttpStreamError(result.status, "/chat/subscribe");
@@ -482,15 +501,20 @@ export class LinkSession {
     path: string,
     body: Uint8Array,
     headers: Header[],
-    opts: { service?: "daemon" | "gadget"; timeoutS?: number } = {},
-  ): Promise<{ status: number; body: Uint8Array }> {
+    opts: {
+      service?: "daemon" | "gadget";
+      timeoutS?: number;
+      /** Resolve as soon as the response head arrives (streaming endpoints). */
+      resolveOnHead?: boolean;
+    } = {},
+  ): Promise<{ status: number; body: Uint8Array; ended: boolean; streamId: bigint | null }> {
     const service = opts.service ?? "daemon";
     const timeoutS = opts.timeoutS ?? this.requestTimeoutS;
     const uploadInParts = body.length > MAX_INLINE_REQUEST_BYTES;
     let streamId: bigint | null = null;
-    let resolveDone!: (r: [number, Uint8Array]) => void;
+    let resolveDone!: (r: [number, Uint8Array, boolean]) => void;
     let rejectDone!: (e: Error) => void;
-    const done = new Promise<[number, Uint8Array]>((resolve, reject) => {
+    const done = new Promise<[number, Uint8Array, boolean]>((resolve, reject) => {
       resolveDone = resolve;
       rejectDone = reject;
     });
@@ -501,6 +525,7 @@ export class LinkSession {
       resolve: resolveDone,
       reject: rejectDone,
       settled: false,
+      resolveOnHead: opts.resolveOnHead ?? false,
     };
 
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -532,7 +557,7 @@ export class LinkSession {
       // which request this wait belongs to.
       const waitStartedAt = Date.now();
       stageLog("link.request_wait", "start");
-      let raceResult: [number, Uint8Array];
+      let raceResult: [number, Uint8Array, boolean];
       try {
         raceResult = await Promise.race([done, timeout]);
       } catch (err) {
@@ -540,11 +565,36 @@ export class LinkSession {
         throw err;
       }
       stageLog("link.request_wait", "done", waitStartedAt);
-      const [status, respBody] = raceResult;
-      return { status, body: respBody };
+      const [status, respBody, ended] = raceResult;
+      return { status, body: respBody, ended, streamId };
     } finally {
       if (timer) clearTimeout(timer);
       if (streamId !== null) this.requests.delete(streamId);
+    }
+  }
+
+  /**
+   * Best-effort reset of a request stream we no longer want (the
+   * subscribe stream after its head was read). Mirrors the reference:
+   * closing the stream cancels the request, and a failed reset is
+   * logged there and ignored here — the answer is already known.
+   */
+  private async resetRequest(streamId: bigint): Promise<void> {
+    if (this.closedFlag || !this.transport) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.sendEncrypted(() =>
+          this.transport!.encryptReset(streamId, "daemon", "consumer closed"),
+        ),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("reset timed out")), 1000);
+        }),
+      ]);
+    } catch {
+      // best-effort, as in the reference
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -663,7 +713,9 @@ export class LinkSession {
     }
     pending.body.push(data);
     pending.bodyLen += data.length;
-    if (ended) {
+    // A head-only waiter (the subscribe existence check) settles on the
+    // response head; the caller resets the still-open stream.
+    if (ended || (pending.resolveOnHead && frame.kind === "response")) {
       pending.settled = true;
       const total = pending.bodyLen;
       const merged = new Uint8Array(total);
@@ -672,7 +724,7 @@ export class LinkSession {
         merged.set(part, at);
         at += part.length;
       }
-      pending.resolve([pending.status, merged]);
+      pending.resolve([pending.status, merged, ended]);
     }
   }
 

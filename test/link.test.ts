@@ -266,6 +266,40 @@ describe("LinkSession vs FakeVm", () => {
     await session.stop();
   });
 
+  it("openSideChat decides from the response head of a still-open subscribe stream, then resets it", async () => {
+    const { session, vm } = await setup();
+    const replying = (async () => {
+      const request = await vm.nextFrame();
+      // A live NDJSON subscription: head arrives, body never ends.
+      await vm.sendFrame(
+        serviceFrame.response(request.streamId, {
+          status: 200,
+          headers: [{ key: "Content-Type", value: "application/x-ndjson" }],
+          body: new TextEncoder().encode('{"type":"event"}\n'),
+          endBody: false,
+        }),
+      );
+      return request;
+    })();
+    const side = await session.openSideChat("side-1");
+    const request = await replying;
+    expect(side).toEqual({ sessionId: "side-1", exists: true });
+    const value = request.value as {
+      verb: string;
+      path: string;
+      headers: { key: string; value: string }[];
+    };
+    expect([value.verb, value.path]).toEqual(["POST", "/chat/subscribe"]);
+    // The common headers the reference's stream_http() always sends.
+    expect(value.headers.map((h) => h.key)).toContain("x-request-id");
+    expect(value.headers).toContainEqual({ key: "x-app-id", value: "musegadget" });
+    // The still-open stream is cancelled with a reset on the same id.
+    const reset = await vm.nextFrame();
+    expect(reset.kind).toBe("reset");
+    expect(reset.streamId).toBe(request.streamId);
+    await session.stop();
+  });
+
   it("answers link.invoke through the injected command handler", async () => {
     const calls: unknown[] = [];
     const { session, vm } = await setup(async (command, params, timeoutMs) => {
