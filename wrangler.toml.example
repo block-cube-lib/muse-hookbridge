@@ -1,0 +1,17 @@
+name = "muse-hookbridge"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# KV namespace for rotated credentials, idempotency keys and delivery log.
+# Create with: wrangler kv namespace create STORE
+# [[kv_namespaces]]
+# binding = "STORE"
+# id = "<your-kv-namespace-id>"
+
+# Routing table (source -> session_id) as JSON. See config/routes.example.json.
+# [vars]
+# ROUTES_JSON = "{\"routes\":{}}"
+
+# Secrets (set with `wrangler secret put <NAME>`, never commit values):
+#   MUSE_NODE_ID, MUSE_SDK_TOKEN, MUSE_REFRESH_TOKEN,
+#   HOOK_TOKEN, CREDENTIAL_ENCRYPTION_KEY
