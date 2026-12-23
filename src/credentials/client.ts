@@ -24,6 +24,38 @@ export interface VmLease {
   isDefault: boolean;
 }
 
+const VM_LABEL = /^[A-Za-z0-9-]+$/;
+
+/**
+ * The VM id a session names for a fetch_vms entry: its vm_id, else the
+ * first host label of its vm_url (letters, digits and dashes only). A
+ * VM's name is never an id. Mirrors the reference's vm_session_id and is
+ * checked against protocols/test-vectors/vm-select-v1.json.
+ */
+export function vmSessionId(vm: Pick<VmLease, "vmId" | "vmUrl">): string {
+  if (vm.vmId) return vm.vmId;
+  if (!vm.vmUrl.includes("://")) return "";
+  const host = vm.vmUrl.split("://", 2)[1];
+  const dot = host.indexOf(".");
+  if (dot < 0) return "";
+  const label = host.slice(0, dot);
+  const rest = host.slice(dot + 1);
+  return rest && VM_LABEL.test(label) ? label : "";
+}
+
+/**
+ * The VM to connect to: the preferred one (matched by session id), else
+ * the account's default, else the first. Mirrors the reference's
+ * select_vm; checked against vm-select-v1.json.
+ */
+export function selectVm(vms: VmLease[], preferredVmId?: string | null): VmLease | null {
+  if (preferredVmId) {
+    const match = vms.find((vm) => vmSessionId(vm) === preferredVmId);
+    if (match) return match;
+  }
+  return vms.find((vm) => vm.isDefault) ?? vms[0] ?? null;
+}
+
 export class DeviceApiError extends Error {
   constructor(
     message: string,
