@@ -4,7 +4,7 @@
 // subscribe existence check, link.invoke dispatch and service routing
 // (control stream on the Gadget service, chat on the daemon service).
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   LinkSession,
   MessageDecoder,
@@ -173,6 +173,33 @@ async function setup(runCommand?: RunCommandFn) {
 }
 
 describe("LinkSession vs FakeVm", () => {
+  it("logs stage names only, never the VM auth token", async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    });
+    try {
+      const { session } = await setup();
+      await session.stop();
+    } finally {
+      spy.mockRestore();
+    }
+    const joined = lines.join("\n");
+    for (const stage of [
+      "link.connect",
+      "link.handshake",
+      "link.handshake.msg1_send",
+      "link.handshake.msg2_recv",
+      "link.handshake.msg3_send",
+      "link.control_open",
+      "link.register_wait",
+    ]) {
+      expect(joined).toContain(`stage=${stage} phase=start`);
+      expect(joined).toContain(`stage=${stage} phase=done`);
+    }
+    expect(joined).not.toContain("test-vm-token");
+  });
+
   it("registers on the control stream (gadget service) with the reference params", async () => {
     const { session, vm, control, registration } = await setup();
     expect(control.kind).toBe("request");

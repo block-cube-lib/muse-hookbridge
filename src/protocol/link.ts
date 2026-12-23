@@ -33,6 +33,42 @@ export const DEFAULT_MODEL_ID = "muse-gadget-linux";
 export const DEFAULT_MODEL_NAME = "Linux gadget";
 export const MAX_MODEL_NAME_BYTES = 128;
 
+/**
+ * Stage log for the link session phase. Stage names, phases and
+ * elapsed times only — never tokens, payloads or response bodies —
+ * so the log is safe to ship to Workers Logs. Mirrors the credential
+ * phase's logger in src/credentials/client.ts.
+ */
+function stageLog(
+  stage: string,
+  phase: "start" | "done" | "error",
+  startedAt?: number,
+  err?: unknown,
+): void {
+  const parts = [`[hookbridge] stage=${stage} phase=${phase}`];
+  if (startedAt !== undefined) {
+    parts.push(`elapsed_ms=${Math.max(0, Date.now() - startedAt)}`);
+  }
+  if (phase === "error") {
+    parts.push(`error_name=${err instanceof Error ? err.name : "unknown"}`);
+  }
+  console.log(parts.join(" "));
+}
+
+/** Run one stage with start/done/error stage logs; rethrows on error. */
+async function runStage<T>(stage: string, fn: () => Promise<T>): Promise<T> {
+  const startedAt = Date.now();
+  stageLog(stage, "start");
+  try {
+    const out = await fn();
+    stageLog(stage, "done", startedAt);
+    return out;
+  } catch (err) {
+    stageLog(stage, "error", startedAt, err);
+    throw err;
+  }
+}
+
 const MODEL_ID_RE = /^[a-z0-9-]{1,64}$/;
 // Printable ASCII without " or \, so link.register never escapes it.
 const MODEL_NAME_RE = new RegExp(`^[ !#-\\[\\]-~]{1,${MAX_MODEL_NAME_BYTES}}$`);
@@ -280,7 +316,9 @@ export class LinkSession {
     this.used = true;
     let ws: NoiseSocket;
     try {
-      ws = await this.connectFn(this.url, { Authorization: `Bearer ${this.vmAuthToken}` });
+      ws = await runStage("link.connect", () =>
+        this.connectFn(this.url, { Authorization: `Bearer ${this.vmAuthToken}` }),
+      );
     } catch (err) {
       if (err instanceof UpgradeRejected) {
         const outcome = classifyUpgradeStatus(err.status);
@@ -292,21 +330,29 @@ export class LinkSession {
       throw err;
     }
     this.ws = ws;
-    this.transport = await this.handshake(ws);
+    this.transport = await runStage("link.handshake", () => this.handshake(ws));
     this.running = true;
-    if (this.registerDevice) await this.openControlStream();
+    if (this.registerDevice) {
+      await runStage("link.control_open", () => this.openControlStream());
+    }
     this.outcome = this.readLoop();
-    if (this.registerDevice) await this.waitRegistered();
+    if (this.registerDevice) {
+      await runStage("link.register_wait", () => this.waitRegistered());
+    }
   }
 
   private async handshake(ws: NoiseSocket): Promise<NoiseTransport> {
     const initiator = this.newInitiator();
     await initiator.initialize();
-    await ws.send(await initiator.writeMessage1());
-    const msg2 = await ws.recv();
-    await initiator.readMessage2(msg2);
-    // The bearer authenticated us at the upgrade; message 3 carries an empty payload.
-    await ws.send(await initiator.writeMessage3());
+    await runStage("link.handshake.msg1_send", async () => {
+      await ws.send(await initiator.writeMessage1());
+    });
+    const msg2 = await runStage("link.handshake.msg2_recv", () => ws.recv());
+    await runStage("link.handshake.msg3_send", async () => {
+      await initiator.readMessage2(msg2);
+      // The bearer authenticated us at the upgrade; message 3 carries an empty payload.
+      await ws.send(await initiator.writeMessage3());
+    });
     const [send, recv] = await initiator.split();
     return new NoiseTransport(send, recv);
   }
@@ -379,10 +425,12 @@ export class LinkSession {
   /** Existence check for a side chat, via POST /chat/subscribe. */
   async openSideChat(sessionId: string): Promise<{ sessionId: string; exists: boolean }> {
     const body = new TextEncoder().encode(JSON.stringify({ session_id: sessionId }));
-    const result = await this.requestRaw("POST", "/chat/subscribe", body, [
-      { key: "Content-Type", value: "application/json" },
-      { key: "Accept", value: "application/x-ndjson" },
-    ]);
+    const result = await runStage("link.subscribe", () =>
+      this.requestRaw("POST", "/chat/subscribe", body, [
+        { key: "Content-Type", value: "application/json" },
+        { key: "Accept", value: "application/x-ndjson" },
+      ]),
+    );
     if (result.status >= 200 && result.status < 300) return { sessionId, exists: true };
     if (result.status === 404) return { sessionId, exists: false };
     throw new HttpStreamError(result.status, "/chat/subscribe");
@@ -406,16 +454,18 @@ export class LinkSession {
 
   private async postChat(body: Record<string, unknown>): Promise<ChatResult> {
     if (!this.running) throw new Error("Muse session is not connected");
-    return this.request(
-      "POST",
-      CHAT_PATH,
-      new TextEncoder().encode(JSON.stringify(body)),
-      {
-        headers: [
-          { key: "Content-Type", value: "application/json" },
-          ...this.httpHeaders(),
-        ],
-      },
+    return runStage("link.chat_send", () =>
+      this.request(
+        "POST",
+        CHAT_PATH,
+        new TextEncoder().encode(JSON.stringify(body)),
+        {
+          headers: [
+            { key: "Content-Type", value: "application/json" },
+            ...this.httpHeaders(),
+          ],
+        },
+      ),
     );
   }
 
@@ -478,7 +528,19 @@ export class LinkSession {
           );
         }
       }
-      const [status, respBody] = await Promise.race([done, timeout]);
+      // The enclosing stage (link.subscribe / link.chat_send) names
+      // which request this wait belongs to.
+      const waitStartedAt = Date.now();
+      stageLog("link.request_wait", "start");
+      let raceResult: [number, Uint8Array];
+      try {
+        raceResult = await Promise.race([done, timeout]);
+      } catch (err) {
+        stageLog("link.request_wait", "error", waitStartedAt, err);
+        throw err;
+      }
+      stageLog("link.request_wait", "done", waitStartedAt);
+      const [status, respBody] = raceResult;
       return { status, body: respBody };
     } finally {
       if (timer) clearTimeout(timer);
