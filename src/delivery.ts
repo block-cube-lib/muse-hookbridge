@@ -35,9 +35,30 @@ export interface DeliveryRecord {
   detail?: string;
   /** ISO 8601 time the delivery was attempted. */
   at: string;
+  /**
+   * Stable id of this attempt, assigned by DeliveryLog.begin. The
+   * final record() carries the same id and overwrites the started
+   * record, so one attempt is one log entry once it settles.
+   */
+  id?: string;
+  /**
+   * "started" for the record written before the attempt runs; absent
+   * (a final record) once the attempt's outcome is known. A record
+   * left at "started" means the invocation was cut off mid-delivery —
+   * its outcome is genuinely unknown, which is what its outcome field
+   * says from the outset.
+   */
+  state?: "started" | "final";
 }
 
 export interface DeliveryLog {
+  /**
+   * Write the started record for an attempt and return its id. This
+   * happens before the delivery runs, so a trace exists in the log
+   * even when the platform cancels the invocation mid-delivery.
+   */
+  begin(entry: DeliveryRecord): Promise<string>;
+  /** Write an attempt's final record (same key when entry.id is set). */
   record(entry: DeliveryRecord): Promise<void>;
 }
 
@@ -48,9 +69,21 @@ export class KvDeliveryLog implements DeliveryLog {
     private newId: () => string = () => crypto.randomUUID(),
   ) {}
 
+  async begin(entry: DeliveryRecord): Promise<string> {
+    const id = this.newId();
+    await this.kv.put(
+      `delivery/${entry.at}/${id}`,
+      JSON.stringify({ ...entry, id, state: "started" }),
+    );
+    return id;
+  }
+
   async record(entry: DeliveryRecord): Promise<void> {
-    const key = `delivery/${entry.at}/${this.newId()}`;
-    await this.kv.put(key, JSON.stringify(entry));
+    const id = entry.id ?? this.newId();
+    await this.kv.put(
+      `delivery/${entry.at}/${id}`,
+      JSON.stringify({ ...entry, id, state: "final" }),
+    );
   }
 }
 
@@ -58,7 +91,20 @@ export class KvDeliveryLog implements DeliveryLog {
 export class InMemoryDeliveryLog implements DeliveryLog {
   readonly entries: DeliveryRecord[] = [];
 
+  async begin(entry: DeliveryRecord): Promise<string> {
+    const id = entry.id ?? `attempt-${this.entries.length + 1}`;
+    this.entries.push({ ...entry, id, state: "started" });
+    return id;
+  }
+
   async record(entry: DeliveryRecord): Promise<void> {
-    this.entries.push(entry);
+    if (entry.id) {
+      const idx = this.entries.findIndex((e) => e.id === entry.id);
+      if (idx >= 0) {
+        this.entries[idx] = { ...entry, state: "final" };
+        return;
+      }
+    }
+    this.entries.push({ ...entry, state: "final" });
   }
 }

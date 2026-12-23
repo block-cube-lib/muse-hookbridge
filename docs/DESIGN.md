@@ -106,6 +106,18 @@ session phase (connect → register → subscribe → send) is time-bounded so
 a stalled handshake cannot jam that queue; a timeout before the send step
 is `failed`, during the send it is `unknown`.
 
+All of a delivery's time bounds are sized against the platform's
+waitUntil limit (~30s of wall time per invocation): the bundle window
+(10s by default) plus the credential phase (~2.5s measured, each fetch
+capped at 5s) plus the session phase (capped at 20s), with the per-wait
+timeouts inside the session (15s per request, 10s for registration)
+below the session cap — so a stall at any single stage settles through
+the bridge's own timeout and is written to the delivery log before the
+platform cancels the invocation. As a backstop, each flush writes a
+"started" record to the delivery log before the attempt runs and
+updates it with the final outcome; a record left at "started" (outcome
+`unknown`) is the trace of an invocation that was cut off mid-delivery.
+
 The Noise host comes from the optional `MUSE_NOISE_HOST` variable
 (pairing record's `noise_host`), defaulting to `hatch.metaaivm.com`. It
 is checked against the official SDK's allowlist (`server_hosts.py`,

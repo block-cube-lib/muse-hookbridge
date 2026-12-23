@@ -12,7 +12,10 @@
 //
 // The flush is a single delivery attempt. A deliverer that throws is
 // recorded as outcome "unknown" (the message may or may not have
-// arrived) and is never retried — see src/delivery.ts.
+// arrived) and is never retried — see src/delivery.ts. The flush first
+// writes a "started" record to the delivery log and updates it with
+// the outcome when the attempt settles, so an invocation cancelled
+// mid-delivery still leaves a trace.
 
 import type { Deliverer, DeliveryLog } from "./delivery";
 
@@ -131,7 +134,26 @@ export class Bundler {
     if (!bundle) return;
     this.bundles.delete(source);
     this.scheduler.cancel(bundle.timer);
+    const at = this.now().toISOString();
     try {
+      // Started record first: if the platform cancels this invocation
+      // mid-delivery (waitUntil limit), the final record below never
+      // runs — the started record is the trace that the attempt
+      // happened, already carrying outcome "unknown". Best-effort: a
+      // log failure here must not block the delivery itself.
+      let recordId: string | undefined;
+      try {
+        recordId = await this.deps.log.begin({
+          source,
+          sessionId: bundle.sessionId,
+          count: bundle.events.length,
+          outcome: "unknown",
+          detail: "delivery started",
+          at,
+        });
+      } catch {
+        recordId = undefined;
+      }
       const text = buildBundleText(bundle.events);
       let outcome: "delivered" | "failed" | "unknown";
       let detail: string | undefined;
@@ -150,7 +172,8 @@ export class Bundler {
         count: bundle.events.length,
         outcome,
         detail,
-        at: this.now().toISOString(),
+        at,
+        id: recordId,
       });
     } finally {
       bundle.finishDone();

@@ -110,13 +110,32 @@ export interface LinkDelivererDeps {
    * for the isolate's lifetime. Refresh/fetch_vms are outside this
    * bound on purpose: releasing the queue while a refresh is still in
    * flight could let two refreshes race and strand the pairing. They
-   * are instead bounded per fetch by the device API client's own
-   * timeout (see DeviceApiClientOptions.fetchTimeoutMs).
+   * are instead bounded per fetch by the device API timeout below.
    */
   sessionTimeoutMs?: number;
+  /**
+   * Per-fetch bound for the credential phase (refresh, fetch_vms),
+   * passed to DeviceApiClient. Sized for the waitUntil budget (see
+   * DEFAULT_SESSION_TIMEOUT_MS): the measured healthy phase is ~2.5s
+   * total, so 5s per fetch leaves headroom without letting one stalled
+   * fetch silently eat the whole invocation budget.
+   */
+  fetchTimeoutMs?: number;
 }
 
-export const DEFAULT_SESSION_TIMEOUT_MS = 150_000;
+/**
+ * Time budget for one delivery, sized against the platform's
+ * waitUntil limit (~30s of wall time per invocation, measured):
+ * bundle window 10s (route default) + credential phase ~2.5s
+ * (measured; each fetch also capped by DEFAULT_API_FETCH_TIMEOUT_MS)
+ * + session phase capped at 20s here. The caps are set so a stall at
+ * any single stage settles through the bridge's own timeout — and is
+ * written to the delivery log — before the platform cancels the
+ * invocation; the bundler's started record covers the residual case
+ * where cancellation still wins (see src/bundler.ts).
+ */
+export const DEFAULT_SESSION_TIMEOUT_MS = 20_000;
+export const DEFAULT_API_FETCH_TIMEOUT_MS = 5_000;
 
 function failed(detail: string): DeliveryResult {
   return { outcome: "failed", detail };
@@ -144,6 +163,7 @@ export class LinkDeliverer implements Deliverer {
   constructor(private deps: LinkDelivererDeps) {
     this.client = new DeviceApiClient(deps.nodeId, deps.sdkToken, deps.store, {
       fetchFn: deps.fetchFn,
+      fetchTimeoutMs: deps.fetchTimeoutMs ?? DEFAULT_API_FETCH_TIMEOUT_MS,
     });
     this.connect = deps.connect ?? createWorkersConnect();
     this.sessionFactory = deps.sessionFactory ?? ((opts) => new LinkSession(opts));

@@ -3,12 +3,16 @@ import { Bundler } from "../src/bundler";
 import { CredentialStore, parseEncryptionKey, type KvLike } from "../src/credentials/store";
 import { InMemoryDeliveryLog } from "../src/delivery";
 import {
+  DEFAULT_API_FETCH_TIMEOUT_MS,
+  DEFAULT_SESSION_TIMEOUT_MS,
   LinkDeliverer,
   resolveNoiseHost,
   type DeliverySession,
 } from "../src/link-deliverer";
 import {
+  HANDSHAKE_TIMEOUT_S,
   HttpStreamError,
+  REQUEST_TIMEOUT_S,
   UpgradeRejected,
   type LinkSessionOptions,
 } from "../src/protocol/link";
@@ -420,5 +424,55 @@ describe("LinkDeliverer session timeout", () => {
     expect(result.outcome).toBe("unknown");
     expect(result.detail).toContain("timeout");
     expectNoSecrets(result.detail);
+  });
+
+  it("a stalled session settles through the session timeout and the bundler logs it as failed (final)", async () => {
+    const h = harness({
+      sessionTimeoutMs: 30,
+      session: {
+        start: () => new Promise(() => undefined),
+      },
+    });
+    const log = new InMemoryDeliveryLog();
+    const bundler = new Bundler({ deliverer: h.deliverer, log });
+    bundler.enqueue(
+      { sessionId: "session-1", windowMs: 60_000 },
+      {
+        source: "tech-news",
+        event: "audio-request",
+        message: "wake",
+        receivedAt: "2026-12-23T00:00:00.000Z",
+      },
+    );
+    await bundler.flush("tech-news");
+    // One entry: the started record, updated in place with the outcome
+    // the session timeout settled on — not left at "started".
+    expect(log.entries).toHaveLength(1);
+    expect(log.entries[0].state).toBe("final");
+    expect(log.entries[0].outcome).toBe("failed");
+    expect(log.entries[0].detail).toContain("timed out");
+    expectNoSecrets(log.entries[0].detail);
+  });
+});
+
+describe("waitUntil time budget (minimal B)", () => {
+  it("the session cap plus the bundle window fits the ~30s invocation budget", () => {
+    // Bundle window default is 10s (config/routes.example.json). The
+    // measured healthy total (window + credential phase + session) is
+    // ~15s; the caps keep any single-stage stall settling through the
+    // bridge's own timeout, and the started record (delivery-log
+    // tests) covers a cancellation that still wins the race.
+    expect(DEFAULT_SESSION_TIMEOUT_MS).toBe(20_000);
+    expect(10_000 + DEFAULT_SESSION_TIMEOUT_MS).toBeLessThanOrEqual(30_000);
+    // A stalled first credential fetch settles (failed) well inside
+    // the budget: window + one fetch cap.
+    expect(10_000 + DEFAULT_API_FETCH_TIMEOUT_MS).toBeLessThanOrEqual(30_000);
+  });
+
+  it("per-wait timeouts sit below the session cap so a single stall settles inside it", () => {
+    expect(REQUEST_TIMEOUT_S * 1000).toBeLessThan(DEFAULT_SESSION_TIMEOUT_MS);
+    expect(HANDSHAKE_TIMEOUT_S * 1000).toBeLessThan(DEFAULT_SESSION_TIMEOUT_MS);
+    // One stalled credential fetch must not eat the session budget.
+    expect(DEFAULT_API_FETCH_TIMEOUT_MS).toBeLessThan(DEFAULT_SESSION_TIMEOUT_MS);
   });
 });

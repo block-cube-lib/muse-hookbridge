@@ -22,8 +22,14 @@ export const CONTROL_PATH = "/api/gadget/control";
 export const CONTROL_SERVICE = "gadget" as const;
 export const CHAT_PATH = "/chat/stream";
 export const APP_ID = "musegadget";
-export const REQUEST_TIMEOUT_S = 60;
-export const HANDSHAKE_TIMEOUT_S = 20;
+// Per-wait timeouts, sized to fit inside the delivery session budget
+// (DEFAULT_SESSION_TIMEOUT_MS in src/link-deliverer.ts, 20s): a single
+// stalled wait must settle — and be recorded — before the session cap
+// and the Worker's waitUntil limit cut the invocation off. Measured
+// healthy values are far below these (registration ~0.1s, a buffered
+// request ~1s), so the headroom is for degradation, not normal flow.
+export const REQUEST_TIMEOUT_S = 15;
+export const HANDSHAKE_TIMEOUT_S = 10;
 export const MAX_RESPONSE_BYTES = 1024 * 1024;
 export const MAX_INBOUND_MESSAGE = 4 * 1024 * 1024;
 export const MAX_CONTROL_MESSAGE_BYTES = 256 * 1024;
