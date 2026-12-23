@@ -11,6 +11,13 @@ compatibility_date = "2025-01-01"
 # Routing table (source -> session_id) as JSON. See config/routes.example.json.
 # [vars]
 # ROUTES_JSON = "{\"routes\":{}}"
+#
+# Optional, only when your pairing record names them (preferred_vm_id /
+# noise_host in pairing.json). MUSE_NOISE_HOST is allowlist-checked:
+# anything other than the canonical Noise ingress falls back to the
+# default (hatch.metaaivm.com), mirroring the official SDK.
+# MUSE_PREFERRED_VM_ID = "<preferred-vm-id>"
+# MUSE_NOISE_HOST = "hatch.metaaivm.com"
 
 # Secrets (set with `wrangler secret put <NAME>`, never commit values):
 #   MUSE_NODE_ID, MUSE_SDK_TOKEN, MUSE_REFRESH_TOKEN,

@@ -11,8 +11,12 @@ protocol specification and Python reference implementation of the official
 
 ## Status
 
-Under development. See [docs/DESIGN.md](docs/DESIGN.md) for the design and
-the implementation plan.
+Under development. The full delivery path is implemented and unit-tested
+against mocks (hook endpoint → bundling → credential refresh → VM lease →
+Noise link session → chat), but it has **not yet been verified end to end
+against a real pairing, a real Worker deployment, or a real destination
+chat**. See [docs/DESIGN.md](docs/DESIGN.md) for the design and the
+implementation plan.
 
 ## How it works
 
@@ -44,6 +48,8 @@ belongs in this repository.
 | Gadget credentials | Worker Secrets | see below |
 | Hook auth token | Worker Secret `HOOK_TOKEN` | — |
 | Credential encryption key | Worker Secret `CREDENTIAL_ENCRYPTION_KEY` (64 hex chars) | — |
+| Preferred VM id (optional) | Worker variable `MUSE_PREFERRED_VM_ID` | pairing record's `preferred_vm_id`, when it names one |
+| Noise host (optional) | Worker variable `MUSE_NOISE_HOST` | pairing record's `noise_host`; allowlist-checked (see below) |
 
 Required Worker Secrets:
 
@@ -52,6 +58,14 @@ Required Worker Secrets:
 - `MUSE_REFRESH_TOKEN`
 - `HOOK_TOKEN`
 - `CREDENTIAL_ENCRYPTION_KEY`
+
+The two optional variables are only needed when the pairing record
+(`pairing.json`) carries `preferred_vm_id` / `noise_host`. The Noise host
+is checked against the same allowlist the official SDK uses
+(`server_hosts.py`): only the canonical ingress
+(`hatch.metaaivm.com`) is dialled, and any other configured value falls
+back to that default instead of failing delivery — so the VM auth token
+is never sent to an arbitrary host.
 
 See `wrangler.toml.example` for the Worker/KV bindings template.
 
@@ -63,7 +77,9 @@ See `wrangler.toml.example` for the Worker/KV bindings template.
    any other gadget** — the refresh token rotates on every use, so sharing
    invalidates the other copy.
 3. Put the three credential values into the Worker Secrets above
-   (never paste them into chat or commit them).
+   (never paste them into chat or commit them). If the pairing record
+   also names `preferred_vm_id` / `noise_host`, copy those into the
+   optional `MUSE_PREFERRED_VM_ID` / `MUSE_NOISE_HOST` variables.
 4. Deploy with `wrangler deploy` (or your usual Cloudflare flow).
 
 A verified, step-by-step pairing guide will be added once the pairing

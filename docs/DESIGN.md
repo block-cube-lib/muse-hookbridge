@@ -81,22 +81,55 @@ arrive during processing.
 
 ### Delivery semantics
 
-Synchronous single attempt: success → `202` + receipt; failure → `502`;
-unknown outcome → recorded as `unknown`, no resend. Server-side rate
-limits (HTTP 429) are unpublished; the bridge stays conservative
-(bundling + modest send spacing) and honours `Retry-After` by recording
-only.
+The hook endpoint answers `202` + receipt on acceptance; the delivery
+itself happens when the bundle window closes and its outcome is written
+to the delivery log. Each bundle gets exactly one delivery attempt:
+
+- `delivered` — only when `POST /chat/stream` answers 2xx.
+- `failed` — settled before the message could have been sent (refresh or
+  `fetch_vms` refusal, no VM lease, refused WebSocket upgrade, failed
+  handshake/registration, `/chat/subscribe` 404 or other error), or the
+  chat stream answered non-2xx (the server responded, so it definitively
+  did not accept the message).
+- `unknown` — the send itself threw (disconnect, timeout): the message
+  may or may not have arrived. Recorded, never resent.
+
+Detail strings in the log carry stage names and HTTP statuses only, never
+token values. Server-side rate limits (HTTP 429) are unpublished; the
+bridge stays conservative (bundling + modest send spacing) and records a
+429 as `failed` without resending.
+
+Deliveries are serialised within an isolate: the refresh token rotates
+on every use, so concurrent bundle flushes (e.g. two sources at once)
+must not refresh simultaneously or one of them strands the pairing. The
+session phase (connect → register → subscribe → send) is time-bounded so
+a stalled handshake cannot jam that queue; a timeout before the send step
+is `failed`, during the send it is `unknown`.
+
+The Noise host comes from the optional `MUSE_NOISE_HOST` variable
+(pairing record's `noise_host`), defaulting to `hatch.metaaivm.com`. It
+is checked against the official SDK's allowlist (`server_hosts.py`,
+which lists exactly that host): a configured value outside the list
+falls back to the default rather than failing delivery, mirroring the
+reference implementation. The VM auth token is therefore only ever sent
+to the canonical ingress. Likewise the optional `MUSE_PREFERRED_VM_ID`
+(pairing record's `preferred_vm_id`) is preferred over the account's
+default VM when it matches a lease.
 
 ## Implementation order
 
-1. Repository scaffold, license, config externalisation (this document).
-2. Credential client: refresh, `fetch_vms`, encrypted KV store — testable
+1. ✅ Repository scaffold, license, config externalisation (this document).
+2. ✅ Credential client: refresh, `fetch_vms`, encrypted KV store — testable
    against mocks with no real credentials.
-3. Protocol port: Noise framing + link client in TypeScript (WebCrypto:
+3. ✅ Protocol port: Noise framing + link client in TypeScript (WebCrypto:
    X25519 / AES-GCM / SHA-256), verified against the official SDK test
-   vectors. Includes confirming X25519 is available in Workers WebCrypto.
-4. Hook endpoints, routing, bundling — against a mock delivery target.
-5. Operator pairing + Secrets, refresh smoke test.
-6. End-to-end test notification to a real destination chat.
+   vectors.
+4. ✅ Hook endpoints, routing, bundling — against a mock delivery target.
+5. Operator pairing + Secrets, refresh smoke test. *(not done yet)*
+6. Real delivery wiring (credential store → refresh → `fetch_vms` → link
+   session → subscribe → chat stream, plus the Workers outbound
+   WebSocket client) is implemented and unit-tested against mocks; the
+   end-to-end test notification to a real destination chat is **not yet
+   verified** — it waits on step 5's real pairing and a real deployment.
 7. Connect the first real source; keep the polling hook as fallback.
 8. Later sources; publish the repository.

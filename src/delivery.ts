@@ -2,16 +2,18 @@
 //
 // The hook pipeline (endpoint, routing, bundling) never talks to the
 // Gadget link protocol directly: it hands one bundled message to a
-// Deliverer. The real Deliverer (backed by the step-3 LinkSession) is
-// wired in at integration time; tests substitute a recording mock.
+// Deliverer. The production Deliverer is LinkDeliverer
+// (src/link-deliverer.ts); tests substitute recording mocks.
 //
 // Delivery semantics (docs/DESIGN.md): a delivery is attempted exactly
 // once and never retried. The outcome is one of:
 // - "delivered": the target accepted the message.
 // - "failed":    the target definitively refused it (nothing was sent).
 // - "unknown":   the attempt's result could not be determined (e.g. the
-//                deliverer threw mid-flight). Recorded, never resent —
-//                loss recovery is the caller's polling fallback.
+//                connection dropped mid-send). Recorded, never resent —
+//                loss recovery is the caller's polling fallback. The
+//                bundler also records a deliverer that throws as
+//                "unknown", as a safety net.
 
 export type DeliveryOutcome = "delivered" | "failed" | "unknown";
 
@@ -22,13 +24,6 @@ export interface DeliveryResult {
 
 export interface Deliverer {
   deliver(sessionId: string, text: string): Promise<DeliveryResult>;
-}
-
-/** Placeholder used until the real link-backed deliverer is wired in. */
-export class NotConfiguredDeliverer implements Deliverer {
-  async deliver(): Promise<DeliveryResult> {
-    return { outcome: "failed", detail: "real delivery is not wired in yet" };
-  }
 }
 
 export interface DeliveryRecord {
