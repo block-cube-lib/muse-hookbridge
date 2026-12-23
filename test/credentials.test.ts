@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CredentialStore, parseEncryptionKey, type KvLike } from "../src/credentials/store";
 import { DeviceApiClient, DeviceApiError, isPairingGone } from "../src/credentials/client";
 
@@ -101,6 +101,73 @@ describe("DeviceApiClient.refresh", () => {
     await expect(cNet.refresh("x")).rejects.toSatisfy(
       (e: unknown) => e instanceof DeviceApiError && e.status === null,
     );
+  });
+});
+
+/** A fetch that never settles on its own; rejects when its signal aborts. */
+function stallingFetch(seen: { signal?: AbortSignal }) {
+  return (_url: string, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      seen.signal = init?.signal ?? undefined;
+      init?.signal?.addEventListener("abort", () =>
+        reject(new DOMException("timed out", "TimeoutError")),
+      );
+    });
+}
+
+describe("DeviceApiClient timeouts and stage logs", () => {
+  it("passes an AbortSignal to refresh and aborts a stalled fetch", async () => {
+    const seen: { signal?: AbortSignal } = {};
+    const client = new DeviceApiClient("n", "s", null, {
+      fetchFn: stallingFetch(seen),
+      fetchTimeoutMs: 20,
+    });
+    await expect(client.refresh("x")).rejects.toSatisfy(
+      (e: unknown) => e instanceof DeviceApiError && e.status === null,
+    );
+    expect(seen.signal).toBeInstanceOf(AbortSignal);
+    expect(seen.signal?.aborted).toBe(true);
+  });
+
+  it("aborts a stalled fetch_vms", async () => {
+    const seen: { signal?: AbortSignal } = {};
+    const client = new DeviceApiClient("n", "s", null, {
+      fetchFn: stallingFetch(seen),
+      fetchTimeoutMs: 20,
+    });
+    await expect(client.fetchVms("acc")).rejects.toSatisfy(
+      (e: unknown) => e instanceof DeviceApiError && e.status === null,
+    );
+    expect(seen.signal?.aborted).toBe(true);
+  });
+
+  it("logs stage names only, never token values", async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.join(" "));
+    });
+    try {
+      const store = new CredentialStore(new MemoryKv(), parseEncryptionKey(KEY_HEX));
+      const client = new DeviceApiClient("node-abcdef", "mgst_token", store, {
+        fetchFn: async (url) =>
+          url.endsWith("/device_token/refresh")
+            ? jsonResponse({ access_token: "acc-2", refresh_token: "ref-2" })
+            : jsonResponse({ vm_list: [] }),
+        now: () => new Date("2026-12-23T00:00:00Z"),
+      });
+      await client.refresh("seed-refresh");
+      await client.fetchVms("acc-2");
+    } finally {
+      spy.mockRestore();
+    }
+    const joined = lines.join("\n");
+    for (const stage of ["credentials.load", "token.refresh", "credentials.save", "vm.fetch"]) {
+      expect(joined).toContain(`stage=${stage} phase=start`);
+      expect(joined).toContain(`stage=${stage} phase=done`);
+    }
+    for (const secret of ["seed-refresh", "acc-2", "ref-2", "mgst_token"]) {
+      expect(joined).not.toContain(secret);
+    }
   });
 });
 

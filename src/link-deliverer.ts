@@ -107,9 +107,11 @@ export interface LinkDelivererDeps {
   /**
    * Bound on the session phase (connect → register → subscribe → send).
    * Without it a stalled handshake would jam the serialisation queue
-   * for the isolate's lifetime. Refresh/fetch_vms are outside the bound
-   * on purpose: releasing the queue while a refresh is still in flight
-   * could let two refreshes race and strand the pairing.
+   * for the isolate's lifetime. Refresh/fetch_vms are outside this
+   * bound on purpose: releasing the queue while a refresh is still in
+   * flight could let two refreshes race and strand the pairing. They
+   * are instead bounded per fetch by the device API client's own
+   * timeout (see DeviceApiClientOptions.fetchTimeoutMs).
    */
   sessionTimeoutMs?: number;
 }

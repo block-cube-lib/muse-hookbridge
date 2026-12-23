@@ -75,12 +75,56 @@ export interface DeviceApiClientOptions {
   apiRoot?: string;
   fetchFn?: FetchFn;
   now?: () => Date;
+  /**
+   * Per-fetch bound for the device API. Without it a stalled fetch to
+   * api.muse.ai hangs the caller forever (and, in the Worker, leaves
+   * the invocation open with no trace of where it stopped).
+   */
+  fetchTimeoutMs?: number;
+}
+
+export const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
+
+/**
+ * Stage log for the credential/VM phase. Stage names, phases and
+ * elapsed times only — never token values, URLs with credentials, or
+ * response bodies — so the log is safe to ship to Workers Logs.
+ */
+function stageLog(
+  stage: string,
+  phase: "start" | "done" | "error",
+  startedAt?: number,
+  err?: unknown,
+): void {
+  const parts = [`[hookbridge] stage=${stage} phase=${phase}`];
+  if (startedAt !== undefined) {
+    parts.push(`elapsed_ms=${Math.max(0, Date.now() - startedAt)}`);
+  }
+  if (phase === "error") {
+    parts.push(`error_name=${err instanceof Error ? err.name : "unknown"}`);
+  }
+  console.log(parts.join(" "));
+}
+
+/** Run one stage with start/done/error stage logs; rethrows on error. */
+async function runStage<T>(stage: string, fn: () => Promise<T>): Promise<T> {
+  const startedAt = Date.now();
+  stageLog(stage, "start");
+  try {
+    const out = await fn();
+    stageLog(stage, "done", startedAt);
+    return out;
+  } catch (err) {
+    stageLog(stage, "error", startedAt, err);
+    throw err;
+  }
 }
 
 export class DeviceApiClient {
   private apiRoot: string;
   private fetchFn: FetchFn;
   private now: () => Date;
+  private fetchTimeoutMs: number;
 
   constructor(
     private nodeId: string,
@@ -91,12 +135,13 @@ export class DeviceApiClient {
     this.apiRoot = (opts.apiRoot ?? DEFAULT_API_ROOT).replace(/\/$/, "");
     this.fetchFn = opts.fetchFn ?? ((url, init) => fetch(url, init));
     this.now = opts.now ?? (() => new Date());
+    this.fetchTimeoutMs = opts.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   }
 
   /** The current refresh token: the rotated KV copy when present, else the seed. */
   async currentRefreshToken(seedRefreshToken: string): Promise<string> {
     if (this.store) {
-      const stored = await this.store.load();
+      const stored = await runStage("credentials.load", () => this.store!.load());
       if (stored) return stored.refreshToken;
     }
     return seedRefreshToken;
@@ -117,14 +162,17 @@ export class DeviceApiClient {
 
     let resp: Response;
     try {
-      resp = await this.fetchFn(`${this.apiRoot}/device_token/refresh`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer hatch_refresh:${rawRefresh}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(body),
-      });
+      resp = await runStage("token.refresh", () =>
+        this.fetchFn(`${this.apiRoot}/device_token/refresh`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer hatch_refresh:${rawRefresh}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(this.fetchTimeoutMs),
+        }),
+      );
     } catch {
       throw new DeviceApiError("token refresh: transport failure", null);
     }
@@ -144,7 +192,7 @@ export class DeviceApiClient {
       refreshToken: tokens.refresh_token,
       updatedAt: this.now().toISOString(),
     };
-    if (this.store) await this.store.save(pair);
+    if (this.store) await runStage("credentials.save", () => this.store!.save(pair));
     return pair;
   }
 
@@ -152,13 +200,16 @@ export class DeviceApiClient {
   async fetchVms(accessToken: string): Promise<VmLease[]> {
     let resp: Response;
     try {
-      resp = await this.fetchFn(`${this.apiRoot}/fetch_vms`, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          "X-API-Version": "1.0.0",
-        },
-      });
+      resp = await runStage("vm.fetch", () =>
+        this.fetchFn(`${this.apiRoot}/fetch_vms`, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "X-API-Version": "1.0.0",
+          },
+          signal: AbortSignal.timeout(this.fetchTimeoutMs),
+        }),
+      );
     } catch {
       throw new DeviceApiError("VM fetch: transport failure", null);
     }
