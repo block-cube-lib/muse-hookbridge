@@ -137,11 +137,13 @@ default VM when it matches a lease.
    X25519 / AES-GCM / SHA-256), verified against the official SDK test
    vectors.
 4. ✅ Hook endpoints, routing, bundling — against a mock delivery target.
-5. Operator pairing + Secrets, refresh smoke test. *(not done yet)*
-6. Real delivery wiring (credential store → refresh → `fetch_vms` → link
-   session → subscribe → chat stream, plus the Workers outbound
-   WebSocket client) is implemented and unit-tested against mocks; the
-   end-to-end test notification to a real destination chat is **not yet
-   verified** — it waits on step 5's real pairing and a real deployment.
-7. Connect the first real source; keep the polling hook as fallback.
-8. Later sources; publish the repository.
+5. ✅ Operator pairing + Secrets, refresh smoke test (real pairing,
+   rotated pair stored encrypted in KV and read back).
+6. ✅ Real delivery wiring (credential store → refresh → `fetch_vms` →
+   link session → subscribe → chat stream, plus the Workers outbound
+   WebSocket client), verified end to end against a real deployment and
+   a real destination chat.
+7. ✅ First real source connected in production; the polling fallback
+   was retired after the event path was proven with real requests.
+8. ✅ Repository published. Later sources connect through the same
+   routing table.

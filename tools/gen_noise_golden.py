@@ -7,17 +7,16 @@ Usage:
     MUSE_GADGET_SDK=/path/to/muse-gadget-sdk python3 tools/gen_noise_golden.py \
         > test/vectors/noise-golden-v1.json
 
-The SDK path defaults to ~/workspace/museknock-eval/muse-gadget-sdk.
-Not part of the shipped Worker code.
+Set MUSE_GADGET_SDK to a checkout of the official muse-gadget-sdk
+repository. Not part of the shipped Worker code.
 """
 import json
 import os
 import sys
 
-SDK = os.environ.get(
-    "MUSE_GADGET_SDK",
-    os.path.expanduser("~/workspace/museknock-eval/muse-gadget-sdk"),
-)
+SDK = os.environ.get("MUSE_GADGET_SDK")
+if not SDK:
+    sys.exit("Set MUSE_GADGET_SDK to a checkout of the official muse-gadget-sdk repository.")
 sys.path.insert(0, os.path.join(SDK, "linux", "src"))
 
 from musegadget.noise import _proto as P
